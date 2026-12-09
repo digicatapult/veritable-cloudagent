@@ -17,7 +17,6 @@ import {
   type DidCommProofProtocol,
 } from '@credo-ts/didcomm'
 
-import type { UUID } from '../../controllers/types/index.js'
 import { BadGatewayError, NotFoundError } from '../../error.js'
 import { VerifiedDrpcModuleConfig } from './VerifiedDrpcModuleConfig.js'
 import { VerifiedDrpcRequestHandler, VerifiedDrpcResponseHandler } from './handlers/index.js'
@@ -58,7 +57,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
    * @returns curried function that waits for the response with an optional timeout in seconds
    */
   public async sendRequest(
-    connectionId: UUID,
+    connectionId: string,
     request: VerifiedDrpcRequest,
     proofOptions: CreateProofRequestOptions<PPs> = this.config.proofRequestOptions,
     proofTimeoutMs: number = this.config.proofTimeoutMs
@@ -90,7 +89,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
    * @param timeoutMs the time in milliseconds to wait for a response
    * @returns the response object
    */
-  private async recvResponse(messageId: UUID, timeoutMs?: number): Promise<VerifiedDrpcResponse | undefined> {
+  private async recvResponse(messageId: string, timeoutMs?: number): Promise<VerifiedDrpcResponse | undefined> {
     return new Promise((resolve) => {
       const listener = ({
         verifiedDrpcMessageRecord,
@@ -223,8 +222,8 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
    * @param response the verified drpc response object to send
    */
   public async sendResponse(options: {
-    connectionId: UUID
-    threadId: UUID
+    connectionId: string
+    threadId: string
     response: VerifiedDrpcResponse
   }): Promise<void> {
     const connection = await this.connectionsApi.getById(options.connectionId)

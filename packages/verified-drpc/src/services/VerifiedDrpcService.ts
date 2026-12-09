@@ -12,7 +12,6 @@ import {
   type DidCommProofStateChangedEvent,
 } from '@credo-ts/didcomm'
 
-import type { UUID } from '../../../controllers/types/index.js'
 import { BadRequest, NotFoundError } from '../../../error.js'
 import {
   VerifiedDrpcRequestEventTypes,
@@ -54,7 +53,7 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     this.eventEmitter = eventEmitter
   }
 
-  public async createRequestMessage(agentContext: AgentContext, request: VerifiedDrpcRequest, connectionId: UUID) {
+  public async createRequestMessage(agentContext: AgentContext, request: VerifiedDrpcRequest, connectionId: string) {
     const verifiedDrpcMessage = new VerifiedDrpcRequestMessage({ request })
 
     const verifiedDrpcMessageRecord = new VerifiedDrpcRecord({
@@ -73,7 +72,7 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
 
   private async verifyConnection(
     agentContext: AgentContext,
-    connectionId: UUID,
+    connectionId: string,
     proofOptions: CreateProofRequestOptions<PPs>,
     timeoutMs: number
   ) {
@@ -113,7 +112,7 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
 
   public async verifyServer(
     agentContext: AgentContext,
-    connectionId: UUID,
+    connectionId: string,
     proofOptions: CreateProofRequestOptions<PPs>,
     verifiedDrpcRecord: VerifiedDrpcRecord,
     timeoutMs: number = 5000
@@ -130,7 +129,7 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
 
   public async verifyClient(
     agentContext: AgentContext,
-    connectionId: UUID,
+    connectionId: string,
     proofOptions: CreateProofRequestOptions<PPs>,
     verifiedDrpcRecord: VerifiedDrpcRecord,
     timeoutMs: number = 5000
@@ -162,7 +161,7 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     return { responseMessage: verifiedDrpcMessage, record: verifiedDrpcRecord }
   }
 
-  public async abandonUnansweredRequest(agentContext: AgentContext, connectionId: UUID, threadId: UUID) {
+  public async abandonUnansweredRequest(agentContext: AgentContext, connectionId: string, threadId: string) {
     const verifiedDrpcRecord = await this.findByThreadAndConnectionId(agentContext, connectionId, threadId)
     if (
       verifiedDrpcRecord?.role === VerifiedDrpcRole.Server &&
@@ -306,8 +305,8 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
 
   public findByThreadAndConnectionId(
     agentContext: AgentContext,
-    connectionId: UUID,
-    threadId: UUID
+    connectionId: string,
+    threadId: string
   ): Promise<VerifiedDrpcRecord | null> {
     return this.verifiedDrpcMessageRepository.findSingleByQuery(agentContext, {
       connectionId,
@@ -319,11 +318,11 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     return this.verifiedDrpcMessageRepository.findByQuery(agentContext, query)
   }
 
-  public async getById(agentContext: AgentContext, verifiedDrpcMessageRecordId: UUID) {
+  public async getById(agentContext: AgentContext, verifiedDrpcMessageRecordId: string) {
     return this.verifiedDrpcMessageRepository.getById(agentContext, verifiedDrpcMessageRecordId)
   }
 
-  public async deleteById(agentContext: AgentContext, verifiedDrpcMessageRecordId: UUID) {
+  public async deleteById(agentContext: AgentContext, verifiedDrpcMessageRecordId: string) {
     const verifiedDrpcMessageRecord = await this.getById(agentContext, verifiedDrpcMessageRecordId)
     return this.verifiedDrpcMessageRepository.delete(agentContext, verifiedDrpcMessageRecord)
   }
