@@ -42,7 +42,7 @@ The RPC client can be configured through Envs, and follows the following format:
 }
 ```
 
-Note that the proof options must be set through envs due to the fact that a DRPC request handler is configured during initialisation.
+The standalone service reads its proof options from environment variables during initialisation.
 
 ### Prerequisites
 
@@ -312,6 +312,10 @@ For the WebSocket clients, the events are sent as JSON stringified objects
 
 The Verified DRPC module is built on a clone of the credo-ts [DRPC package](https://github.com/openwallet-foundation/credo-ts/tree/main/packages/drpc), which supports request-response style messaging according to the [json-rpc spec](https://www.jsonrpc.org/specification).
 
+The protocol is provided by the `@digicatapult/verified-drpc` workspace package. It uses its own DIDComm message types and does not depend on the Credo DRPC module. See the [package README](./packages/verified-drpc/README.md) for configuration and usage. The initial package supports a single agent context; multi-tenant use is not validated.
+
+Cloudagent no longer installs a fixed-response Verified DRPC handler. Applications should consume the verified request event and respond through `POST /v1/verified-drpc/response/{connectionId}` with its `threadId` query parameter, or explicitly register a module request listener when embedding the agent. Without an application responder, requests time out. REST, event forwarding and environment configuration remain cloudagent-owned integrations; separating these into an adapter is deferred.
+
 In addition to RPC messaging, Verified DRPC adds a proof verification step on both the client (requester) and server (responder) peers. This is implemented by executing a proof request before sending an outbound DRPC request and before processing an inbound request. This is represented by the following states:
 
 ![Verified DRPC state flow](./docs/images/Verified_DRPC_State_Flow.png)
@@ -320,6 +324,12 @@ Verified DRPC request and responses are exposed through the `/verified-drpc/` RE
 
 On the server (responder) peer, an inbound request emits a `request-received` event as a notice that client proof verification is in progress. The request body is omitted from this event and from `abandoned` events. It is included only once the client proof has been verified and the record reaches `client-proof-received`, which is the only state that should trigger processing of the request.
 Requests and responses currently accept only individual JSON-RPC objects, not batches.
+
+The response ID must match the request's JSON-RPC ID. The response wait defaults to `VERIFIED_DRPC_OPTIONS_REQUEST_TIMEOUT_MS` (5000 ms) when the endpoint's `timeout` query parameter is omitted; an explicit timeout overrides it. The HTTP `timeout` query parameter must be an integer between 1 and 2147483647 milliseconds; module configuration is passed to Node timers without validation. Existing clients that expected the automatically generated record ID in a response must use the original request ID instead.
+
+Older cloudagents whose automatic handler returns a record ID will be rejected by the updated requester when that ID differs from the JSON-RPC request ID. Coordinate upgrades of both peers or update the older responder before upgrading the requester.
+
+The default proof requests the existence of `companiesHouseNumber` without an issuer restriction. Configure an appropriate proof request and trusted issuers for your deployment; a valid proof alone does not establish application authorization.
 
 ## Schema Definition
 

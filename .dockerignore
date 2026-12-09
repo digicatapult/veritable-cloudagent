@@ -1,1 +1,5 @@
 src/routes
+/node_modules
+/build
+/packages/verified-drpc/build
+/.git

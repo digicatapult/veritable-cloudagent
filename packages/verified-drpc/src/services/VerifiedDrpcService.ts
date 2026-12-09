@@ -6,22 +6,19 @@ import {
   type DidCommInboundMessageContext,
   DidCommProblemReportError,
   DidCommProofEventTypes,
+  type DidCommProofExchangeRecord,
   type DidCommProofProtocol,
   DidCommProofsApi,
   DidCommProofState,
   type DidCommProofStateChangedEvent,
 } from '@credo-ts/didcomm'
+import { ZodError } from 'zod'
 
-import type { UUID } from '../../../controllers/types/index.js'
-import { BadRequest, NotFoundError } from '../../../error.js'
 import {
-  VerifiedDrpcRequestEventTypes,
-  type VerifiedDrpcRequestStateChangedEvent,
-} from '../VerifiedDrpcRequestEvents.js'
-import {
-  VerifiedDrpcResponseEventTypes,
-  type VerifiedDrpcResponseStateChangedEvent,
-} from '../VerifiedDrpcResponseEvents.js'
+  VerifiedDrpcDuplicateRequestError,
+  VerifiedDrpcInvalidResponseError,
+  VerifiedDrpcRecordNotFoundError,
+} from '../errors.js'
 import {
   type VerifiedDrpcRequest,
   VerifiedDrpcRequestMessage,
@@ -37,12 +34,22 @@ import {
   VerifiedDrpcState,
 } from '../models/index.js'
 import { VerifiedDrpcRecord, VerifiedDrpcRepository } from '../repository/index.js'
+import {
+  VerifiedDrpcRequestEventTypes,
+  type VerifiedDrpcRequestStateChangedEvent,
+} from '../VerifiedDrpcRequestEvents.js'
+import {
+  VerifiedDrpcResponseEventTypes,
+  type VerifiedDrpcResponseStateChangedEvent,
+} from '../VerifiedDrpcResponseEvents.js'
 
 @injectable()
 export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
   private config: VerifiedDrpcModuleConfig<PPs>
   private verifiedDrpcMessageRepository: VerifiedDrpcRepository
   private eventEmitter: EventEmitter
+  private pendingProofs = new Set<() => void>()
+  private activeVerifications = new Set<Promise<void>>()
 
   public constructor(
     verifiedDrpcModuleConfig: VerifiedDrpcModuleConfig<PPs>,
@@ -54,7 +61,7 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     this.eventEmitter = eventEmitter
   }
 
-  public async createRequestMessage(agentContext: AgentContext, request: VerifiedDrpcRequest, connectionId: UUID) {
+  public async createRequestMessage(agentContext: AgentContext, request: VerifiedDrpcRequest, connectionId: string) {
     const verifiedDrpcMessage = new VerifiedDrpcRequestMessage({ request })
 
     const verifiedDrpcMessageRecord = new VerifiedDrpcRecord({
@@ -73,96 +80,150 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
 
   private async verifyConnection(
     agentContext: AgentContext,
-    connectionId: UUID,
+    connectionId: string,
     proofOptions: CreateProofRequestOptions<PPs>,
     timeoutMs: number
   ) {
     const proofsApi = agentContext.dependencyManager.resolve(DidCommProofsApi) as DidCommProofsApi<PPs>
-    const { id: proofRecordId } = await proofsApi.requestProof({ ...proofOptions, connectionId })
     await new Promise<void>((resolve, reject) => {
       let settled = false
+      let proofRecordId: string | undefined
+      const earlyResults = new Map<string, DidCommProofExchangeRecord>()
 
-      const proofFailed = (error: Error) => {
+      const finish = (error?: Error) => {
         if (settled) return
         settled = true
         clearTimeout(proofTimeout)
         this.eventEmitter.off(DidCommProofEventTypes.ProofStateChanged, onProofStateChanged)
-        reject(error)
+        this.pendingProofs.delete(cancel)
+        if (error) reject(error)
+        else resolve()
       }
 
       const proofTimeout = setTimeout(() => {
-        proofFailed(new Error('Proof verification timed out'))
+        finish(new Error('Proof verification timed out'))
       }, timeoutMs)
-
-      const onProofStateChanged = async ({ payload: { proofRecord } }: DidCommProofStateChangedEvent) => {
-        if (proofRecord.id === proofRecordId) {
-          if (proofRecord.state === DidCommProofState.Done) {
-            if (settled) return
-            settled = true
-            clearTimeout(proofTimeout)
-            this.eventEmitter.off(DidCommProofEventTypes.ProofStateChanged, onProofStateChanged)
-            resolve()
-          } else if (proofRecord.state === DidCommProofState.Abandoned) {
-            proofFailed(new Error('Proof verification abandoned'))
-          }
+      const cancel = () => finish(new Error('Verified DRPC module shut down'))
+      const acceptResult = (proofRecord: DidCommProofExchangeRecord) => {
+        if (proofRecord.state === DidCommProofState.Done) {
+          finish(proofRecord.isVerified === true ? undefined : new Error('Proof was not verified'))
+        } else if (proofRecord.state === DidCommProofState.Abandoned) {
+          finish(new Error('Proof verification abandoned'))
         }
       }
+      const onProofStateChanged = ({ payload: { proofRecord }, metadata }: DidCommProofStateChangedEvent) => {
+        if (metadata?.contextCorrelationId !== agentContext.contextCorrelationId) return
+        if (proofRecord.state !== DidCommProofState.Done && proofRecord.state !== DidCommProofState.Abandoned) return
+        if (proofRecordId === undefined) earlyResults.set(proofRecord.id, proofRecord)
+        else if (proofRecord.id === proofRecordId) acceptResult(proofRecord)
+      }
+
+      this.pendingProofs.add(cancel)
       this.eventEmitter.on(DidCommProofEventTypes.ProofStateChanged, onProofStateChanged)
+      void Promise.resolve()
+        .then(() => (settled ? undefined : proofsApi.requestProof({ ...proofOptions, connectionId })))
+        .then(
+          (proofRecord) => {
+            if (!proofRecord || settled) return
+            proofRecordId = proofRecord.id
+            const earlyResult = earlyResults.get(proofRecordId)
+            earlyResults.clear()
+            if (earlyResult) acceptResult(earlyResult)
+          },
+          (error: unknown) => finish(error instanceof Error ? error : new Error(String(error)))
+        )
     })
   }
 
-  public async verifyServer(
-    agentContext: AgentContext,
-    connectionId: UUID,
-    proofOptions: CreateProofRequestOptions<PPs>,
-    verifiedDrpcRecord: VerifiedDrpcRecord,
-    timeoutMs: number = 5000
-  ) {
-    try {
-      await this.verifyConnection(agentContext, connectionId, proofOptions, timeoutMs)
-      verifiedDrpcRecord.isVerified = true
-      await this.updateState(agentContext, verifiedDrpcRecord, VerifiedDrpcState.RequestSent)
-    } catch (e) {
-      await this.updateState(agentContext, verifiedDrpcRecord, VerifiedDrpcState.Abandoned)
-      agentContext.config.logger.warn(`Error verifying DRPC server: ${e}`)
-    }
+  public async shutdown() {
+    for (const cancel of this.pendingProofs) cancel()
+    await Promise.all(this.activeVerifications)
   }
 
-  public async verifyClient(
+  public verifyServer(
     agentContext: AgentContext,
-    connectionId: UUID,
+    connectionId: string,
     proofOptions: CreateProofRequestOptions<PPs>,
     verifiedDrpcRecord: VerifiedDrpcRecord,
     timeoutMs: number = 5000
+  ): Promise<void> {
+    return this.trackVerification(
+      this.verifyPeer(agentContext, connectionId, proofOptions, verifiedDrpcRecord, timeoutMs, 'server')
+    )
+  }
+
+  public verifyClient(
+    agentContext: AgentContext,
+    connectionId: string,
+    proofOptions: CreateProofRequestOptions<PPs>,
+    verifiedDrpcRecord: VerifiedDrpcRecord,
+    timeoutMs: number = 5000
+  ): Promise<void> {
+    return this.trackVerification(
+      this.verifyPeer(agentContext, connectionId, proofOptions, verifiedDrpcRecord, timeoutMs, 'client')
+    )
+  }
+
+  private trackVerification(verification: Promise<void>): Promise<void> {
+    this.activeVerifications.add(verification)
+    return verification.finally(() => this.activeVerifications.delete(verification))
+  }
+
+  private async verifyPeer(
+    agentContext: AgentContext,
+    connectionId: string,
+    proofOptions: CreateProofRequestOptions<PPs>,
+    verifiedDrpcRecord: VerifiedDrpcRecord,
+    timeoutMs: number,
+    peer: 'server' | 'client'
   ) {
     try {
       await this.verifyConnection(agentContext, connectionId, proofOptions, timeoutMs)
-      verifiedDrpcRecord.isVerified = true
-      await this.updateState(agentContext, verifiedDrpcRecord, VerifiedDrpcState.ClientProofReceived)
     } catch (e) {
       await this.updateState(agentContext, verifiedDrpcRecord, VerifiedDrpcState.Abandoned)
-      agentContext.config.logger.warn(`Error verifying DRPC client: ${e}`)
+      agentContext.config.logger.warn(`Error verifying DRPC ${peer}: ${e}`)
+      return
     }
+    verifiedDrpcRecord.isVerified = true
+    await this.updateState(
+      agentContext,
+      verifiedDrpcRecord,
+      peer === 'server' ? VerifiedDrpcState.RequestSent : VerifiedDrpcState.ClientProofReceived
+    )
   }
 
   public async createResponseMessage(
-    agentContext: AgentContext,
+    _agentContext: AgentContext,
     response: VerifiedDrpcResponse,
     verifiedDrpcRecord: VerifiedDrpcRecord
   ) {
-    const verifiedDrpcMessage = new VerifiedDrpcResponseMessage({ response, threadId: verifiedDrpcRecord.threadId })
+    let verifiedDrpcMessage: VerifiedDrpcResponseMessage
+    try {
+      verifiedDrpcMessage = new VerifiedDrpcResponseMessage({ response, threadId: verifiedDrpcRecord.threadId })
+    } catch (error) {
+      if (!(error instanceof ZodError)) throw error
+      throw new VerifiedDrpcInvalidResponseError('Invalid verified DRPC response', { cause: error })
+    }
 
     verifiedDrpcRecord.assertState(VerifiedDrpcState.ClientProofReceived)
-
-    verifiedDrpcRecord.response = response
-    verifiedDrpcRecord.request = undefined
-
-    await this.updateState(agentContext, verifiedDrpcRecord, VerifiedDrpcState.Completed)
+    if (!verifiedDrpcRecord.request || response.id !== verifiedDrpcRecord.request.id) {
+      throw new VerifiedDrpcInvalidResponseError('Verified DRPC response id does not match the request')
+    }
 
     return { responseMessage: verifiedDrpcMessage, record: verifiedDrpcRecord }
   }
 
-  public async abandonUnansweredRequest(agentContext: AgentContext, connectionId: UUID, threadId: UUID) {
+  public async completeResponseMessage(
+    agentContext: AgentContext,
+    response: VerifiedDrpcResponse,
+    verifiedDrpcRecord: VerifiedDrpcRecord
+  ) {
+    verifiedDrpcRecord.response = response
+    verifiedDrpcRecord.request = undefined
+    await this.updateState(agentContext, verifiedDrpcRecord, VerifiedDrpcState.Completed)
+  }
+
+  public async abandonUnansweredRequest(agentContext: AgentContext, connectionId: string, threadId: string) {
     const verifiedDrpcRecord = await this.findByThreadAndConnectionId(agentContext, connectionId, threadId)
     if (
       verifiedDrpcRecord?.role === VerifiedDrpcRole.Server &&
@@ -176,9 +237,11 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     callback: (params: {
       verifiedDrpcMessageRecord: VerifiedDrpcRecord
       removeListener: () => void
-    }) => void | Promise<void>
+    }) => void | Promise<void>,
+    contextCorrelationId?: string
   ) {
     const listener = async (event: VerifiedDrpcRequestStateChangedEvent) => {
+      if (contextCorrelationId !== undefined && event.metadata.contextCorrelationId !== contextCorrelationId) return
       const { verifiedDrpcMessageRecord } = event.payload
       await callback({
         verifiedDrpcMessageRecord,
@@ -197,9 +260,11 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     callback: (params: {
       verifiedDrpcMessageRecord: VerifiedDrpcRecord
       removeListener: () => void
-    }) => void | Promise<void>
+    }) => void | Promise<void>,
+    contextCorrelationId?: string
   ) {
     const listener = async (event: VerifiedDrpcResponseStateChangedEvent) => {
+      if (contextCorrelationId !== undefined && event.metadata.contextCorrelationId !== contextCorrelationId) return
       const { verifiedDrpcMessageRecord } = event.payload
       await callback({
         verifiedDrpcMessageRecord,
@@ -225,11 +290,19 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     )
 
     if (!verifiedDrpcMessageRecord) {
-      throw new NotFoundError('verified DRPC message record not found')
+      throw new VerifiedDrpcRecordNotFoundError('verified DRPC message record not found')
     }
 
     verifiedDrpcMessageRecord.assertRole(VerifiedDrpcRole.Client)
     verifiedDrpcMessageRecord.assertState(VerifiedDrpcState.RequestSent)
+    if (
+      !verifiedDrpcMessageRecord.request ||
+      messageContext.message.response.id !== verifiedDrpcMessageRecord.request.id
+    ) {
+      throw new DidCommProblemReportError('Verified DRPC response id does not match the request', {
+        problemCode: 'message-parse-failure',
+      })
+    }
     verifiedDrpcMessageRecord.response = messageContext.message.response
     verifiedDrpcMessageRecord.request = undefined
 
@@ -249,7 +322,7 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     )
 
     if (record) {
-      throw new BadRequest('verified DRPC message record already exists')
+      throw new VerifiedDrpcDuplicateRequestError('verified DRPC message record already exists')
     }
 
     const verifiedDrpcMessageRecord = new VerifiedDrpcRecord({
@@ -306,8 +379,8 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
 
   public findByThreadAndConnectionId(
     agentContext: AgentContext,
-    connectionId: UUID,
-    threadId: UUID
+    connectionId: string,
+    threadId: string
   ): Promise<VerifiedDrpcRecord | null> {
     return this.verifiedDrpcMessageRepository.findSingleByQuery(agentContext, {
       connectionId,
@@ -319,11 +392,11 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     return this.verifiedDrpcMessageRepository.findByQuery(agentContext, query)
   }
 
-  public async getById(agentContext: AgentContext, verifiedDrpcMessageRecordId: UUID) {
+  public async getById(agentContext: AgentContext, verifiedDrpcMessageRecordId: string) {
     return this.verifiedDrpcMessageRepository.getById(agentContext, verifiedDrpcMessageRecordId)
   }
 
-  public async deleteById(agentContext: AgentContext, verifiedDrpcMessageRecordId: UUID) {
+  public async deleteById(agentContext: AgentContext, verifiedDrpcMessageRecordId: string) {
     const verifiedDrpcMessageRecord = await this.getById(agentContext, verifiedDrpcMessageRecordId)
     return this.verifiedDrpcMessageRepository.delete(agentContext, verifiedDrpcMessageRecord)
   }

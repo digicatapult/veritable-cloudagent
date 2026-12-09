@@ -3,16 +3,32 @@ import {
   type CreateProofRequestOptions as CredoCreateProofRequestOptions,
   type DidCommProofProtocol,
 } from '@credo-ts/didcomm'
+import { verifiedDrpcRequestSchema, verifiedDrpcResponseSchema } from '@digicatapult/verified-drpc'
 import { Body, Controller, Path, Post, Query, Request, Response, Route, Tags } from '@tsoa/runtime'
 import express from 'express'
 import { injectable } from 'tsyringe'
-import type { VerifiedDrpcRequest, VerifiedDrpcResponse } from '../../../modules/verified-drpc/index.js'
-import { verifiedDrpcRequestSchema, verifiedDrpcResponseSchema } from '../../../modules/verified-drpc/models/index.js'
 
 import { RestAgent } from '../../../agent.js'
-import { BadGatewayError, GatewayTimeout, NotFoundError, UnprocessableEntityError } from '../../../error.js'
+import {
+  BadGatewayError,
+  ConflictError,
+  GatewayTimeout,
+  NotFoundError,
+  UnprocessableEntityError,
+} from '../../../error.js'
 import { transformProofFormats, validatePexV1Presentation } from '../../../utils/proofs.js'
 import type { CreateProofRequestOptions as ApiCreateProofRequestOptions, UUID } from '../../types/index.js'
+
+interface VerifiedDrpcRequest {
+  jsonrpc: '2.0'
+  method: string
+  params?: unknown[] | Record<string, unknown>
+  id: UUID | number | null
+}
+
+type VerifiedDrpcResponse =
+  | { jsonrpc: '2.0'; result: unknown; id: UUID | number | null }
+  | { jsonrpc: '2.0'; error: { code: number; message: string; data?: unknown }; id: UUID | number | null }
 
 interface VerifiedDrpcRequestOptions {
   drpcRequest: VerifiedDrpcRequest
@@ -47,8 +63,11 @@ export class VerifiedDrpcController extends Controller {
     @Path('connectionId') connectionId: UUID,
     @Body() requestOptions: VerifiedDrpcRequestOptions,
     @Query('async') async_ = false,
-    @Query('timeout') timeout = 5000
+    @Query('timeout') timeout?: number
   ) {
+    if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1 || timeout > 2_147_483_647)) {
+      throw new UnprocessableEntityError('timeout must be an integer between 1 and 2147483647 milliseconds')
+    }
     const parsedRequest = verifiedDrpcRequestSchema.safeParse(requestOptions.drpcRequest)
     if (!parsedRequest.success) throw new UnprocessableEntityError('Validation Failed', parsedRequest.error.issues)
 
@@ -85,6 +104,7 @@ export class VerifiedDrpcController extends Controller {
     let response: VerifiedDrpcResponse | undefined
     if (async_) {
       this.setStatus(202)
+      void responsePromise.catch((error: unknown) => req.log.error({ error }, 'Async verified DRPC request failed'))
     } else {
       response = await responsePromise
     }
@@ -99,6 +119,7 @@ export class VerifiedDrpcController extends Controller {
    */
   @Post('/response/:connectionId')
   @Response<NotFoundError>(404)
+  @Response<ConflictError>(409)
   @Response<UnprocessableEntityError>(422)
   public async sendResponse(
     @Request() req: express.Request,

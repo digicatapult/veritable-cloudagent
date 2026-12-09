@@ -6,6 +6,7 @@ export const withMockVerifiedDrpcRecord = (props: Partial<VerifiedDrpcRecord>) =
     id: props.id ?? 'test-verified-drpc-id',
     request: props.request,
     response: props.response,
+    isVerified: props.isVerified,
     connectionId: props.connectionId ?? 'test-connection-id',
     role: props.role ?? VerifiedDrpcRole.Client,
     state: props.state ?? VerifiedDrpcState.ServerProofRequestSent,
