@@ -12,8 +12,13 @@ import {
   DidCommProofState,
   type DidCommProofStateChangedEvent,
 } from '@credo-ts/didcomm'
+import { ZodError } from 'zod'
 
-import { VerifiedDrpcDuplicateRequestError, VerifiedDrpcRecordNotFoundError } from '../errors.js'
+import {
+  VerifiedDrpcDuplicateRequestError,
+  VerifiedDrpcInvalidResponseError,
+  VerifiedDrpcRecordNotFoundError,
+} from '../errors.js'
 import {
   type VerifiedDrpcRequest,
   VerifiedDrpcRequestMessage,
@@ -188,20 +193,34 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
   }
 
   public async createResponseMessage(
+    _agentContext: AgentContext,
+    response: VerifiedDrpcResponse,
+    verifiedDrpcRecord: VerifiedDrpcRecord
+  ) {
+    let verifiedDrpcMessage: VerifiedDrpcResponseMessage
+    try {
+      verifiedDrpcMessage = new VerifiedDrpcResponseMessage({ response, threadId: verifiedDrpcRecord.threadId })
+    } catch (error) {
+      if (!(error instanceof ZodError)) throw error
+      throw new VerifiedDrpcInvalidResponseError('Invalid verified DRPC response', { cause: error })
+    }
+
+    verifiedDrpcRecord.assertState(VerifiedDrpcState.ClientProofReceived)
+    if (!verifiedDrpcRecord.request || response.id !== verifiedDrpcRecord.request.id) {
+      throw new VerifiedDrpcInvalidResponseError('Verified DRPC response id does not match the request')
+    }
+
+    return { responseMessage: verifiedDrpcMessage, record: verifiedDrpcRecord }
+  }
+
+  public async completeResponseMessage(
     agentContext: AgentContext,
     response: VerifiedDrpcResponse,
     verifiedDrpcRecord: VerifiedDrpcRecord
   ) {
-    const verifiedDrpcMessage = new VerifiedDrpcResponseMessage({ response, threadId: verifiedDrpcRecord.threadId })
-
-    verifiedDrpcRecord.assertState(VerifiedDrpcState.ClientProofReceived)
-
     verifiedDrpcRecord.response = response
     verifiedDrpcRecord.request = undefined
-
     await this.updateState(agentContext, verifiedDrpcRecord, VerifiedDrpcState.Completed)
-
-    return { responseMessage: verifiedDrpcMessage, record: verifiedDrpcRecord }
   }
 
   public async abandonUnansweredRequest(agentContext: AgentContext, connectionId: string, threadId: string) {
@@ -276,6 +295,14 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
 
     verifiedDrpcMessageRecord.assertRole(VerifiedDrpcRole.Client)
     verifiedDrpcMessageRecord.assertState(VerifiedDrpcState.RequestSent)
+    if (
+      !verifiedDrpcMessageRecord.request ||
+      messageContext.message.response.id !== verifiedDrpcMessageRecord.request.id
+    ) {
+      throw new DidCommProblemReportError('Verified DRPC response id does not match the request', {
+        problemCode: 'message-parse-failure',
+      })
+    }
     verifiedDrpcMessageRecord.response = messageContext.message.response
     verifiedDrpcMessageRecord.request = undefined
 

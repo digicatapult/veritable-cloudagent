@@ -13,7 +13,7 @@ import {
 import { withMockedAgentContext } from './fixtures/agentContext.js'
 import { withMockVerifiedDrpcRecord } from './fixtures/mockVerifiedDrpcRecord.js'
 
-import { VerifiedDrpcProofError } from '../errors.js'
+import { VerifiedDrpcProofError, VerifiedDrpcResponseInProgressError } from '../errors.js'
 import { VerifiedDrpcRequestMessage, VerifiedDrpcResponseMessage } from '../messages/index.js'
 import { VerifiedDrpcRole, VerifiedDrpcState } from '../models/index.js'
 import { VerifiedDrpcService } from '../services/index.js'
@@ -134,18 +134,67 @@ describe('VerifiedDrpcApi.addRequestListener', () => {
       connectionId: context.connection.id,
       role: VerifiedDrpcRole.Server,
       state: VerifiedDrpcState.ClientProofReceived,
+      isVerified: true,
     })
-    record.request = { jsonrpc: '2.0', method: 'hello', id: 1 }
+
+    const request = { jsonrpc: '2.0', method: 'hello', id: 1 } as const
+    record.request = request
     context.service.findByThreadAndConnectionId.resolves(record)
-    context.service.createResponseMessage.callsFake(async (_agentContext, response, verifiedDrpcRecord) => ({
-      responseMessage: new VerifiedDrpcResponseMessage({ response, threadId: verifiedDrpcRecord.threadId }),
-      record: verifiedDrpcRecord,
-    }))
+    context.service.createResponseMessage.callsFake(VerifiedDrpcService.prototype.createResponseMessage)
     context.api.addRequestListener(handler)
     const listener = context.service.createRequestListener.firstCall.args[0]
     const deliver = () => listener({ verifiedDrpcMessageRecord: record, removeListener: () => {} })
-    return { ...context, record, deliver }
+    return { ...context, record, request, deliver }
   }
+
+  it('passes a required request and routing metadata without exposing the storage record', async () => {
+    const handler = sinon.spy<Parameters<VerifiedDrpcApi<never>['addRequestListener']>[0]>(({ request }) => ({
+      jsonrpc: '2.0',
+      result: 'ok',
+      id: request.id,
+    }))
+    const { record, request, agentContext, deliver } = setupListener(handler)
+
+    await deliver()
+
+    sinon.assert.calledOnceWithExactly(
+      handler,
+      { request, connectionId: record.connectionId, threadId: record.threadId },
+      agentContext
+    )
+  })
+
+  it('does not deliver requests before the client proof completes', async () => {
+    const handler = sinon.stub().returns({ jsonrpc: '2.0', result: 'ok', id: 1 })
+    const { record, deliver, service } = setupListener(handler)
+    record.state = VerifiedDrpcState.RequestReceived
+
+    await deliver()
+
+    sinon.assert.notCalled(handler)
+    sinon.assert.notCalled(service.createResponseMessage)
+    sinon.assert.notCalled(service.abandonUnansweredRequest)
+  })
+
+  it('logs and abandons a verified-state record with a missing request without invoking the handler', async () => {
+    const handler = sinon.stub().returns({ jsonrpc: '2.0', result: 'ok', id: 1 })
+    const { record, deliver, service, agentContext } = setupListener(handler)
+    const logError = sinon.stub()
+    agentContext.config.logger.error = logError
+    record.request = undefined
+
+    await deliver()
+
+    sinon.assert.notCalled(handler)
+    sinon.assert.notCalled(service.createResponseMessage)
+    sinon.assert.calledOnce(logError)
+    sinon.assert.calledOnceWithExactly(
+      service.abandonUnansweredRequest,
+      agentContext,
+      record.connectionId,
+      record.threadId
+    )
+  })
 
   it('sends a JSON-RPC internal error when the handler throws', async () => {
     const { service, sender, deliver } = setupListener(() => {
@@ -165,7 +214,18 @@ describe('VerifiedDrpcApi.addRequestListener', () => {
     await deliver()
 
     sinon.assert.calledWithMatch(service.createResponseMessage, sinon.match.any, internalError)
+    sinon.assert.calledTwice(service.createResponseMessage)
     sinon.assert.calledOnce(sender.sendMessage)
+    sinon.assert.notCalled(service.abandonUnansweredRequest)
+  })
+
+  it('sends a JSON-RPC internal error when the handler uses the wrong request id', async () => {
+    const { service, sender, deliver } = setupListener(() => ({ jsonrpc: '2.0', result: 'ok', id: 2 }))
+    await deliver()
+    sinon.assert.calledWithMatch(service.createResponseMessage, sinon.match.any, internalError)
+    sinon.assert.calledTwice(service.createResponseMessage)
+    sinon.assert.calledOnce(sender.sendMessage)
+    sinon.assert.notCalled(service.abandonUnansweredRequest)
   })
 
   it('abandons the request when no response can be sent', async () => {
@@ -180,5 +240,92 @@ describe('VerifiedDrpcApi.addRequestListener', () => {
       record.connectionId,
       record.threadId
     )
+    sinon.assert.notCalled(service.completeResponseMessage)
+    sinon.assert.calledOnce(sender.sendMessage)
+  })
+})
+
+describe('VerifiedDrpcApi.recvRequest', () => {
+  it('returns a verified request and a response function without requiring record access', async () => {
+    const { api, service, connection, agentContext } = setup()
+    const unsubscribe = sinon.spy()
+    service.createRequestListener.returns(unsubscribe)
+    const waiting = api.recvRequest()
+    const record = withMockVerifiedDrpcRecord({
+      connectionId: connection.id,
+      role: VerifiedDrpcRole.Server,
+      state: VerifiedDrpcState.ClientProofReceived,
+      isVerified: true,
+      request: { jsonrpc: '2.0', method: 'hello', id: null },
+    })
+    const sendResponse = sinon.stub(api, 'sendResponse').resolves()
+
+    await service.createRequestListener.firstCall.args[0]({
+      verifiedDrpcMessageRecord: record,
+      removeListener: unsubscribe,
+    })
+    const incoming = await waiting
+    expect(incoming?.request).to.deep.equal(record.request)
+    const response = { jsonrpc: '2.0', result: 'ok', id: null } as const
+    await incoming?.sendResponse(response)
+    sinon.assert.calledOnceWithExactly(sendResponse, {
+      connectionId: connection.id,
+      threadId: record.threadId,
+      response,
+    })
+    sinon.assert.calledOnce(unsubscribe)
+    sinon.assert.calledWith(service.createRequestListener, sinon.match.func, agentContext.contextCorrelationId)
+  })
+
+  it('rejects a record with a missing request and removes its listener', async () => {
+    const { api, service, connection } = setup()
+    const unsubscribe = sinon.spy()
+    service.createRequestListener.returns(unsubscribe)
+    const waiting = api.recvRequest().catch((error: unknown) => error)
+    const record = withMockVerifiedDrpcRecord({
+      connectionId: connection.id,
+      role: VerifiedDrpcRole.Server,
+      state: VerifiedDrpcState.ClientProofReceived,
+      isVerified: true,
+    })
+
+    await service.createRequestListener.firstCall.args[0]({
+      verifiedDrpcMessageRecord: record,
+      removeListener: unsubscribe,
+    })
+
+    expect(await waiting).to.have.property('message', 'Verified DRPC request is missing')
+    sinon.assert.calledOnce(unsubscribe)
+  })
+})
+
+describe('VerifiedDrpcApi.sendResponse', () => {
+  it('rejects concurrent responses and completes only after the send', async () => {
+    const { api, service, sender, connection } = setup()
+    const record = withMockVerifiedDrpcRecord({
+      connectionId: connection.id,
+      role: VerifiedDrpcRole.Server,
+      state: VerifiedDrpcState.ClientProofReceived,
+      request: { jsonrpc: '2.0', method: 'hello', id: 1 },
+    })
+    const response = { jsonrpc: '2.0', result: 'ok', id: 1 } as const
+    service.findByThreadAndConnectionId.resolves(record)
+    service.createResponseMessage.resolves({
+      responseMessage: new VerifiedDrpcResponseMessage({ response, threadId: record.threadId }),
+      record,
+    })
+    let releaseSend = () => {}
+    sender.sendMessage.callsFake(() => new Promise<void>((resolve) => (releaseSend = resolve)))
+    const options = { connectionId: connection.id, threadId: record.threadId, response }
+    const first = api.sendResponse(options)
+    await new Promise((resolve) => setImmediate(resolve))
+    sinon.assert.notCalled(service.completeResponseMessage)
+
+    const duplicateError = await api.sendResponse(options).catch((error: unknown) => error)
+    expect(duplicateError).to.be.instanceOf(VerifiedDrpcResponseInProgressError)
+    releaseSend()
+    await first
+    sinon.assert.calledOnce(sender.sendMessage)
+    sinon.assert.calledOnce(service.completeResponseMessage)
   })
 })

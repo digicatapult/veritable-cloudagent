@@ -39,7 +39,7 @@ import { AskarModule, type AskarModuleConfigStoreOptions } from '@credo-ts/askar
 import { VerifiedDrpcModule, VerifiedDrpcModuleConfigOptions } from '@digicatapult/verified-drpc'
 import VeritableAnonCredsRegistry from './anoncreds/index.js'
 import type { CredentialDefinitionId, DID } from './controllers/types/index.js'
-import DrpcReceiveHandler, { verifiedDrpcRequestHandler } from './drpc-handler/index.js'
+import DrpcReceiveHandler from './drpc-handler/index.js'
 import Ipfs from './ipfs/index.js'
 import PinoLogger from './utils/logger.js'
 
@@ -294,8 +294,6 @@ export async function setupAgent(restConfig: AriesRestConfig) {
         setAsDefault: true,
       })
     }
-
-    agent.modules.verifiedDrpc.addRequestListener(verifiedDrpcRequestHandler)
 
     // Construct and register explicitly to avoid resolving a stale singleton bound to a previous agent.
     drpcReceiveHandler = new DrpcReceiveHandler(agent, logger)

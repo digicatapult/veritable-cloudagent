@@ -263,6 +263,12 @@ describe('VerifiedDrpcService', () => {
         { jsonrpc: '2.0', result: 'hello', id: 1 },
         record
       )
+      expect(record.state).to.equal(VerifiedDrpcState.ClientProofReceived)
+      await verifiedDrpcMessageService.completeResponseMessage(
+        agentContext,
+        { jsonrpc: '2.0', result: 'hello', id: 1 },
+        record
+      )
       expect(record.state).to.equal(VerifiedDrpcState.Completed)
     })
 
@@ -413,6 +419,7 @@ describe('VerifiedDrpcService', () => {
         connectionId: mockConnectionRecord.id,
         role: VerifiedDrpcRole.Client,
         state: VerifiedDrpcState.RequestSent,
+        request: { jsonrpc: '2.0', method: 'hello', id: 1 },
       })
 
       mockVerifiedDrpcRepository.findSingleByQuery.resolves(record)
@@ -436,6 +443,27 @@ describe('VerifiedDrpcService', () => {
           }),
         },
       })
+    })
+
+    it('rejects a response whose JSON-RPC id does not match the request', async () => {
+      const record = withMockVerifiedDrpcRecord({
+        connectionId: mockConnectionRecord.id,
+        role: VerifiedDrpcRole.Client,
+        state: VerifiedDrpcState.RequestSent,
+        request: { jsonrpc: '2.0', method: 'hello', id: 1 },
+      })
+      mockVerifiedDrpcRepository.findSingleByQuery.resolves(record)
+      const message = new VerifiedDrpcResponseMessage({
+        response: { jsonrpc: '2.0', result: 'hello', id: 2 },
+        threadId: record.threadId,
+      })
+      await expectProblemReport(
+        verifiedDrpcMessageService.receiveResponse(
+          new DidCommInboundMessageContext(message, { agentContext, connection: mockConnectionRecord })
+        ),
+        'Verified DRPC response id does not match the request'
+      )
+      sinon.assert.notCalled(mockVerifiedDrpcRepository.update)
     })
   })
 

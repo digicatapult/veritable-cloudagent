@@ -16,10 +16,26 @@ import {
   type DidCommProofProtocol,
 } from '@credo-ts/didcomm'
 
-import { VerifiedDrpcProofError, VerifiedDrpcRecordNotFoundError } from './errors.js'
-import { verifiedDrpcResponseSchema, VerifiedDrpcRole, VerifiedDrpcState } from './models/index.js'
+import {
+  VerifiedDrpcInvalidResponseError,
+  VerifiedDrpcProofError,
+  VerifiedDrpcRecordNotFoundError,
+  VerifiedDrpcResponseInProgressError,
+} from './errors.js'
+import { VerifiedDrpcRole, VerifiedDrpcState } from './models/index.js'
 import { VerifiedDrpcService } from './services/index.js'
 import { VerifiedDrpcModuleConfig } from './VerifiedDrpcModuleConfig.js'
+
+export interface VerifiedDrpcIncomingRequest {
+  request: VerifiedDrpcRequest
+  connectionId: string
+  threadId: string
+}
+
+export type VerifiedDrpcRequestListener = (
+  incoming: VerifiedDrpcIncomingRequest,
+  agentContext: AgentContext
+) => VerifiedDrpcResponse | Promise<VerifiedDrpcResponse>
 
 @injectable()
 export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
@@ -29,6 +45,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
   private connectionsApi: DidCommConnectionsApi
   private agentContext: AgentContext
   private readonly pending = new Set<() => void>()
+  private readonly responsesInFlight = new Set<string>()
   private stopped = false
 
   public constructor(
@@ -146,31 +163,22 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
 
   /**
    * Register a handler to fully verified (both client and server) DRPC requests
-   * @param handler the handler function that receives a DRPC request record and returns a DRPC response
-   * @param proofOptions the proof options against which to verify the client
-   * @param proofTimeoutMs the time in milliseconds to wait for a proof
+   * @param handler receives a verified request and its connection/thread identifiers, not a storage record
    * @return a function to cancel the listener
    */
 
-  public addRequestListener(
-    handler: (
-      drpcRecord: VerifiedDrpcRecord,
-      agentContext: AgentContext
-    ) => VerifiedDrpcResponse | Promise<VerifiedDrpcResponse>
-  ): () => void {
+  public addRequestListener(handler: VerifiedDrpcRequestListener): () => void {
     if (this.stopped) throw new CredoError('Verified DRPC module shut down')
     const listener = async ({ verifiedDrpcMessageRecord }: { verifiedDrpcMessageRecord: VerifiedDrpcRecord }) => {
-      const request = verifiedDrpcMessageRecord.request
-      if (
-        request &&
-        verifiedDrpcMessageRecord.role === VerifiedDrpcRole.Server &&
-        verifiedDrpcMessageRecord.state === VerifiedDrpcState.ClientProofReceived
-      ) {
-        const { connectionId, threadId } = verifiedDrpcMessageRecord
-        const logger = this.agentContext.config.logger
+      const { connectionId, threadId } = verifiedDrpcMessageRecord
+      const logger = this.agentContext.config.logger
+      try {
+        const incoming = this.getVerifiedRequest(verifiedDrpcMessageRecord)
+        if (!incoming) return
+        const { request } = incoming
         let response: VerifiedDrpcResponse
         try {
-          response = verifiedDrpcResponseSchema.parse(await handler(verifiedDrpcMessageRecord, this.agentContext))
+          response = await handler(incoming, this.agentContext)
         } catch (error) {
           logger.error(`Verified DRPC request handler failed for ${threadId}: ${error}`)
           response = { jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: request.id }
@@ -179,12 +187,21 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
         try {
           await this.sendResponse({ connectionId, threadId, response })
         } catch (error) {
-          logger.error(`Error sending verified DRPC response for ${threadId}: ${error}`)
-          try {
-            await this.verifiedDrpcMessageService.abandonUnansweredRequest(this.agentContext, connectionId, threadId)
-          } catch (abandonError) {
-            logger.error(`Error abandoning verified DRPC request ${threadId}: ${abandonError}`)
-          }
+          if (!(error instanceof VerifiedDrpcInvalidResponseError)) throw error
+          logger.error(`Verified DRPC request handler returned an invalid response for ${threadId}: ${error}`)
+          await this.sendResponse({
+            connectionId,
+            threadId,
+            response: { jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: request.id },
+          })
+        }
+      } catch (error) {
+        if (error instanceof VerifiedDrpcResponseInProgressError) return
+        logger.error(`Error processing verified DRPC request ${threadId}: ${error}`)
+        try {
+          await this.verifiedDrpcMessageService.abandonUnansweredRequest(this.agentContext, connectionId, threadId)
+        } catch (abandonError) {
+          logger.error(`Error abandoning verified DRPC request ${threadId}: ${abandonError}`)
         }
       }
     }
@@ -237,22 +254,21 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
         verifiedDrpcMessageRecord: VerifiedDrpcRecord
         removeListener: () => void
       }) => {
-        const request = verifiedDrpcMessageRecord.request
-        if (
-          request &&
-          verifiedDrpcMessageRecord.role === VerifiedDrpcRole.Server &&
-          verifiedDrpcMessageRecord.state === VerifiedDrpcState.ClientProofReceived
-        ) {
+        try {
+          const incoming = this.getVerifiedRequest(verifiedDrpcMessageRecord)
+          if (!incoming) return
           finish({
             sendResponse: async (response: VerifiedDrpcResponse) => {
               await this.sendResponse({
-                connectionId: verifiedDrpcMessageRecord.connectionId,
-                threadId: verifiedDrpcMessageRecord.threadId,
+                connectionId: incoming.connectionId,
+                threadId: incoming.threadId,
                 response,
               })
             },
-            request,
+            request: incoming.request,
           })
+        } catch (error) {
+          finish(undefined, error)
         }
       }
 
@@ -269,6 +285,12 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
     })
   }
 
+  private getVerifiedRequest(record: VerifiedDrpcRecord): VerifiedDrpcIncomingRequest | undefined {
+    if (record.role !== VerifiedDrpcRole.Server || record.state !== VerifiedDrpcState.ClientProofReceived) return
+    if (!record.request) throw new CredoError('Verified DRPC request is missing')
+    return { request: record.request, connectionId: record.connectionId, threadId: record.threadId }
+  }
+
   /**
    * Sends a verified drpc response to a connection
    * @param connectionId the connection id to use
@@ -280,21 +302,31 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
     threadId: string
     response: VerifiedDrpcResponse
   }): Promise<void> {
-    const connection = await this.connectionsApi.getById(options.connectionId)
-    const verifiedDrpcMessageRecord = await this.verifiedDrpcMessageService.findByThreadAndConnectionId(
-      this.agentContext,
-      options.connectionId,
-      options.threadId
-    )
-    if (!verifiedDrpcMessageRecord) {
-      throw new VerifiedDrpcRecordNotFoundError(`no request found for threadId ${options.threadId}`)
+    const key = JSON.stringify([options.connectionId, options.threadId])
+    if (this.responsesInFlight.has(key)) {
+      throw new VerifiedDrpcResponseInProgressError('A response is already being sent for this request')
     }
-    const { responseMessage, record } = await this.verifiedDrpcMessageService.createResponseMessage(
-      this.agentContext,
-      options.response,
-      verifiedDrpcMessageRecord
-    )
-    await this.sendMessage(connection, responseMessage, record)
+    this.responsesInFlight.add(key)
+    try {
+      const connection = await this.connectionsApi.getById(options.connectionId)
+      const verifiedDrpcMessageRecord = await this.verifiedDrpcMessageService.findByThreadAndConnectionId(
+        this.agentContext,
+        options.connectionId,
+        options.threadId
+      )
+      if (!verifiedDrpcMessageRecord) {
+        throw new VerifiedDrpcRecordNotFoundError(`no request found for threadId ${options.threadId}`)
+      }
+      const { responseMessage, record } = await this.verifiedDrpcMessageService.createResponseMessage(
+        this.agentContext,
+        options.response,
+        verifiedDrpcMessageRecord
+      )
+      await this.sendMessage(connection, responseMessage, record)
+      await this.verifiedDrpcMessageService.completeResponseMessage(this.agentContext, options.response, record)
+    } finally {
+      this.responsesInFlight.delete(key)
+    }
   }
 
   private async sendMessage(

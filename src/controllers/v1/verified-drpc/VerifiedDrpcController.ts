@@ -9,7 +9,13 @@ import express from 'express'
 import { injectable } from 'tsyringe'
 
 import { RestAgent } from '../../../agent.js'
-import { BadGatewayError, GatewayTimeout, NotFoundError, UnprocessableEntityError } from '../../../error.js'
+import {
+  BadGatewayError,
+  ConflictError,
+  GatewayTimeout,
+  NotFoundError,
+  UnprocessableEntityError,
+} from '../../../error.js'
 import { transformProofFormats, validatePexV1Presentation } from '../../../utils/proofs.js'
 import type { CreateProofRequestOptions as ApiCreateProofRequestOptions, UUID } from '../../types/index.js'
 
@@ -113,6 +119,7 @@ export class VerifiedDrpcController extends Controller {
    */
   @Post('/response/:connectionId')
   @Response<NotFoundError>(404)
+  @Response<ConflictError>(409)
   @Response<UnprocessableEntityError>(422)
   public async sendResponse(
     @Request() req: express.Request,
