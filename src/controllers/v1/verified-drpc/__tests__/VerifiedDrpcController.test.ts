@@ -43,4 +43,43 @@ describe('VerifiedDrpcController', () => {
     }
     sinon.assert.notCalled(sendResponse)
   })
+
+  it('lets the module apply its configured timeout when the query parameter is omitted', async () => {
+    const responseListener = sinon.stub().resolves({ jsonrpc: '2.0', result: 'ok', id: 1 })
+    const sendRequest = sinon.stub().resolves(responseListener)
+    const controller = new VerifiedDrpcController({ modules: { verifiedDrpc: { sendRequest } } } as never)
+    const req = { log: { debug: sinon.stub(), warn: sinon.stub() } }
+
+    await controller.sendRequest(req as never, connectionId, {
+      drpcRequest: { jsonrpc: '2.0', method: 'hello', id: 1 },
+    })
+
+    sinon.assert.calledOnceWithExactly(responseListener, undefined)
+  })
+
+  it('rejects invalid response timeout values before sending', async () => {
+    const sendRequest = sinon.stub()
+    const controller = new VerifiedDrpcController({ modules: { verifiedDrpc: { sendRequest } } } as never)
+    const error = await controller
+      .sendRequest({} as never, connectionId, { drpcRequest: { jsonrpc: '2.0', method: 'hello', id: 1 } }, false, 0)
+      .catch((error: unknown) => error)
+    expect(error).to.be.instanceOf(UnprocessableEntityError)
+    sinon.assert.notCalled(sendRequest)
+  })
+
+  it('logs asynchronous response failures instead of leaving a rejected promise unhandled', async () => {
+    const responseListener = sinon.stub().rejects(new Error('response failed'))
+    const sendRequest = sinon.stub().resolves(responseListener)
+    const controller = new VerifiedDrpcController({ modules: { verifiedDrpc: { sendRequest } } } as never)
+    const req = { log: { debug: sinon.stub(), warn: sinon.stub(), error: sinon.stub() } }
+
+    await controller.sendRequest(
+      req as never,
+      connectionId,
+      { drpcRequest: { jsonrpc: '2.0', method: 'hello', id: 1 } },
+      true
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    sinon.assert.calledOnce(req.log.error)
+  })
 })

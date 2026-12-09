@@ -122,6 +122,27 @@ describe('VerifiedDrpcService', () => {
         id: 1,
       })
     })
+
+    it('reads an existing verified DRPC record without changing its storage type or tags', () => {
+      const record = JsonTransformer.fromJSON(
+        {
+          id: 'existing-id',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          type: 'VerifiedDrpcRecord',
+          connectionId: 'connection-id',
+          threadId: 'thread-id',
+          role: 'client',
+          state: 'request-sent',
+          isVerified: true,
+          request: { jsonrpc: '2.0', method: 'hello', id: 1 },
+        },
+        VerifiedDrpcRecord
+      )
+      expect(record.type).to.equal('VerifiedDrpcRecord')
+      expect(record.isVerified).to.equal(true)
+      expect(record.getTags()).to.include({ connectionId: 'connection-id', threadId: 'thread-id' })
+      expect(record.request).to.deep.equal({ jsonrpc: '2.0', method: 'hello', id: 1 })
+    })
   })
 
   describe('createMessage', () => {
@@ -393,6 +414,7 @@ describe('VerifiedDrpcService', () => {
         role: VerifiedDrpcRole.Client,
         state: VerifiedDrpcState.RequestSent,
       })
+
       mockVerifiedDrpcRepository.findSingleByQuery.resolves(record)
       const responseMessage = new VerifiedDrpcResponseMessage({
         response,
@@ -438,6 +460,7 @@ describe('VerifiedDrpcService', () => {
         id: testProofId,
         state: DidCommProofState.Done,
       })
+
       mockProofsApi.requestProof.resolves(testProofRecord)
       agentContext.dependencyManager.resolve = sinon.stub().withArgs(DidCommProofsApi).returns(mockProofsApi)
       const proofEvent = {
@@ -464,6 +487,67 @@ describe('VerifiedDrpcService', () => {
       })
       expect(mockVerifiedDrpcRecord.state).to.equal(VerifiedDrpcState.RequestSent)
       expect(mockVerifiedDrpcRecord.isVerified).to.equal(true)
+    })
+
+    it('observes proof completion before requestProof returns', async () => {
+      const proofRecord = withMockProofExchangeRecord({ id: testProofId, state: DidCommProofState.Done })
+      mockProofsApi.requestProof.callsFake(async () => {
+        const listener = mockEventEmitter.on.withArgs(DidCommProofEventTypes.ProofStateChanged).firstCall.args[1]
+        await listener({
+          type: DidCommProofEventTypes.ProofStateChanged,
+          payload: { proofRecord, previousState: null },
+          metadata: { contextCorrelationId: agentContext.contextCorrelationId },
+        })
+        return proofRecord
+      })
+      agentContext.dependencyManager.resolve = sinon.stub().withArgs(DidCommProofsApi).returns(mockProofsApi)
+      await verifiedDrpcMessageService.verifyServer(
+        agentContext,
+        mockConnectionRecord.id,
+        mockVerifiedDrpcModuleConfig.proofRequestOptions,
+        mockVerifiedDrpcRecord
+      )
+      expect(mockVerifiedDrpcRecord.state).to.equal(VerifiedDrpcState.RequestSent)
+      sinon.assert.calledOnce(mockEventEmitter.off)
+    })
+
+    it('rejects a completed proof that was not verified', async () => {
+      const proofRecord = withMockProofExchangeRecord({
+        id: testProofId,
+        state: DidCommProofState.Done,
+        isVerified: false,
+      })
+      mockProofsApi.requestProof.resolves(proofRecord)
+      agentContext.dependencyManager.resolve = sinon.stub().withArgs(DidCommProofsApi).returns(mockProofsApi)
+      mockEventEmitter.on.withArgs(DidCommProofEventTypes.ProofStateChanged, sinon.match.func).callsArgWith(1, {
+        type: DidCommProofEventTypes.ProofStateChanged,
+        payload: { proofRecord, previousState: null },
+        metadata: { contextCorrelationId: agentContext.contextCorrelationId },
+      })
+      await verifiedDrpcMessageService.verifyServer(
+        agentContext,
+        mockConnectionRecord.id,
+        mockVerifiedDrpcModuleConfig.proofRequestOptions,
+        mockVerifiedDrpcRecord
+      )
+      expect(mockVerifiedDrpcRecord.state).to.equal(VerifiedDrpcState.Abandoned)
+      expect(mockVerifiedDrpcRecord.isVerified).to.equal(false)
+    })
+
+    it('cancels a pending proof and persists abandonment before shutdown returns', async () => {
+      mockProofsApi.requestProof.returns(new Promise(() => {}))
+      agentContext.dependencyManager.resolve = sinon.stub().withArgs(DidCommProofsApi).returns(mockProofsApi)
+      const verifying = verifiedDrpcMessageService.verifyServer(
+        agentContext,
+        mockConnectionRecord.id,
+        mockVerifiedDrpcModuleConfig.proofRequestOptions,
+        mockVerifiedDrpcRecord
+      )
+      await verifiedDrpcMessageService.shutdown()
+      await verifying
+      expect(mockVerifiedDrpcRecord.state).to.equal(VerifiedDrpcState.Abandoned)
+      sinon.assert.calledOnce(mockVerifiedDrpcRepository.update)
+      sinon.assert.calledOnce(mockEventEmitter.off)
     })
 
     it('should fail if the proof request fails', async () => {

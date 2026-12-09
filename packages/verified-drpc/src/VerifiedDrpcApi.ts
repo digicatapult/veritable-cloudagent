@@ -6,10 +6,9 @@ import type {
 } from './messages/index.js'
 import type { VerifiedDrpcRecord } from './repository/VerifiedDrpcRecord.js'
 
-import { AgentContext, injectable } from '@credo-ts/core'
+import { AgentContext, CredoError, injectable } from '@credo-ts/core'
 import {
   DidCommConnectionsApi,
-  DidCommMessageHandlerRegistry,
   DidCommMessageSender,
   DidCommOutboundMessageContext,
   type CreateProofRequestOptions,
@@ -18,7 +17,6 @@ import {
 } from '@credo-ts/didcomm'
 
 import { VerifiedDrpcProofError, VerifiedDrpcRecordNotFoundError } from './errors.js'
-import { VerifiedDrpcRequestHandler, VerifiedDrpcResponseHandler } from './handlers/index.js'
 import { verifiedDrpcResponseSchema, VerifiedDrpcRole, VerifiedDrpcState } from './models/index.js'
 import { VerifiedDrpcService } from './services/index.js'
 import { VerifiedDrpcModuleConfig } from './VerifiedDrpcModuleConfig.js'
@@ -30,10 +28,11 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
   private messageSender: DidCommMessageSender
   private connectionsApi: DidCommConnectionsApi
   private agentContext: AgentContext
+  private readonly pending = new Set<() => void>()
+  private stopped = false
 
   public constructor(
     verifiedDrpcModuleConfig: VerifiedDrpcModuleConfig<PPs>,
-    messageHandlerRegistry: DidCommMessageHandlerRegistry,
     verifiedDrpcMessageService: VerifiedDrpcService<PPs>,
     messageSender: DidCommMessageSender,
     connectionsApi: DidCommConnectionsApi,
@@ -44,8 +43,6 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
     this.messageSender = messageSender
     this.connectionsApi = connectionsApi
     this.agentContext = agentContext
-    //this.config = this.agentContext.dependencyManager.resolve(VerifiedDrpcModuleConfig)
-    this.registerMessageHandlers(messageHandlerRegistry)
   }
 
   /**
@@ -54,7 +51,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
    * @param request the request object
    * @param proofOptions the proof options against which to verify the server
    * @param proofTimeoutMs the time in milliseconds to wait for a proof
-   * @returns curried function that waits for the response with an optional timeout in seconds
+   * @returns curried function that waits for the response with an optional timeout in milliseconds
    */
   public async sendRequest(
     connectionId: string,
@@ -62,6 +59,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
     proofOptions: CreateProofRequestOptions<PPs> = this.config.proofRequestOptions,
     proofTimeoutMs: number = this.config.proofTimeoutMs
   ): Promise<(timeout?: number) => Promise<VerifiedDrpcResponse | undefined>> {
+    if (this.stopped) throw new CredoError('Verified DRPC module shut down')
     const connection = await this.connectionsApi.getById(connectionId)
     const { requestMessage: verifiedDrpcMessage, record: verifiedDrpcMessageRecord } =
       await this.verifiedDrpcMessageService.createRequestMessage(this.agentContext, request, connection.id)
@@ -79,7 +77,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
     const messageId = verifiedDrpcMessage.id
     await this.sendMessage(connection, verifiedDrpcMessage, verifiedDrpcMessageRecord)
     return async (timeout?: number) => {
-      return await this.recvResponse(messageId, timeout)
+      return await this.recvResponse(connection.id, messageId, timeout)
     }
   }
 
@@ -89,29 +87,59 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
    * @param timeoutMs the time in milliseconds to wait for a response
    * @returns the response object
    */
-  private async recvResponse(messageId: string, timeoutMs?: number): Promise<VerifiedDrpcResponse | undefined> {
-    return new Promise((resolve) => {
+  private async recvResponse(
+    connectionId: string,
+    messageId: string,
+    timeoutMs = this.config.requestTimeoutMs
+  ): Promise<VerifiedDrpcResponse | undefined> {
+    if (this.stopped) throw new CredoError('Verified DRPC module shut down')
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let cancelListener = () => {}
+      const finish = (response?: VerifiedDrpcResponse, error?: unknown) => {
+        if (settled) return
+        settled = true
+        clearTimeout(handle)
+        cancelListener()
+        this.pending.delete(cancel)
+        if (error !== undefined) reject(error)
+        else resolve(response)
+      }
+      const cancel = () => finish(undefined, new CredoError('Verified DRPC module shut down'))
+      const handle = setTimeout(() => finish(), timeoutMs)
       const listener = ({
         verifiedDrpcMessageRecord,
-        removeListener,
       }: {
         verifiedDrpcMessageRecord: VerifiedDrpcRecord
         removeListener: () => void
       }) => {
-        const response = verifiedDrpcMessageRecord.response
-        if (verifiedDrpcMessageRecord.threadId === messageId) {
-          removeListener()
-          resolve(response)
+        if (
+          verifiedDrpcMessageRecord.threadId === messageId &&
+          verifiedDrpcMessageRecord.connectionId === connectionId &&
+          verifiedDrpcMessageRecord.role === VerifiedDrpcRole.Client &&
+          verifiedDrpcMessageRecord.state === VerifiedDrpcState.Completed &&
+          verifiedDrpcMessageRecord.response
+        ) {
+          finish(verifiedDrpcMessageRecord.response)
         }
       }
 
-      const cancelListener = this.verifiedDrpcMessageService.createResponseListener(listener)
-      if (timeoutMs) {
-        const handle = setTimeout(() => {
-          clearTimeout(handle)
-          cancelListener()
-          resolve(undefined)
-        }, timeoutMs)
+      this.pending.add(cancel)
+      try {
+        cancelListener = this.verifiedDrpcMessageService.createResponseListener(
+          listener,
+          this.agentContext.contextCorrelationId
+        )
+        void this.verifiedDrpcMessageService
+          .findByThreadAndConnectionId(this.agentContext, connectionId, messageId)
+          .then(
+            (record) => {
+              if (record) listener({ verifiedDrpcMessageRecord: record, removeListener: cancelListener })
+            },
+            (error: unknown) => finish(undefined, error)
+          )
+      } catch (error) {
+        finish(undefined, error)
       }
     })
   }
@@ -130,6 +158,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
       agentContext: AgentContext
     ) => VerifiedDrpcResponse | Promise<VerifiedDrpcResponse>
   ): () => void {
+    if (this.stopped) throw new CredoError('Verified DRPC module shut down')
     const listener = async ({ verifiedDrpcMessageRecord }: { verifiedDrpcMessageRecord: VerifiedDrpcRecord }) => {
       const request = verifiedDrpcMessageRecord.request
       if (
@@ -160,7 +189,16 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
       }
     }
 
-    return this.verifiedDrpcMessageService.createRequestListener(listener)
+    const unsubscribe = this.verifiedDrpcMessageService.createRequestListener(
+      listener,
+      this.agentContext.contextCorrelationId
+    )
+    const cancel = () => {
+      this.pending.delete(cancel)
+      unsubscribe()
+    }
+    this.pending.add(cancel)
+    return cancel
   }
 
   /**
@@ -175,10 +213,26 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
       }
     | undefined
   > {
-    return new Promise((resolve) => {
+    if (this.stopped) throw new CredoError('Verified DRPC module shut down')
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let cancelListener = () => {}
+      let handle: ReturnType<typeof setTimeout> | undefined
+      const finish = (
+        result?: { request: VerifiedDrpcRequest; sendResponse: (response: VerifiedDrpcResponse) => Promise<void> },
+        error?: unknown
+      ) => {
+        if (settled) return
+        settled = true
+        if (handle) clearTimeout(handle)
+        cancelListener()
+        this.pending.delete(cancel)
+        if (error !== undefined) reject(error)
+        else resolve(result)
+      }
+      const cancel = () => finish(undefined, new CredoError('Verified DRPC module shut down'))
       const listener = async ({
         verifiedDrpcMessageRecord,
-        removeListener,
       }: {
         verifiedDrpcMessageRecord: VerifiedDrpcRecord
         removeListener: () => void
@@ -189,8 +243,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
           verifiedDrpcMessageRecord.role === VerifiedDrpcRole.Server &&
           verifiedDrpcMessageRecord.state === VerifiedDrpcState.ClientProofReceived
         ) {
-          removeListener()
-          resolve({
+          finish({
             sendResponse: async (response: VerifiedDrpcResponse) => {
               await this.sendResponse({
                 connectionId: verifiedDrpcMessageRecord.connectionId,
@@ -203,14 +256,15 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
         }
       }
 
-      const cancelListener = this.verifiedDrpcMessageService.createRequestListener(listener)
-
-      if (timeoutMs) {
-        const handle = setTimeout(() => {
-          clearTimeout(handle)
-          cancelListener()
-          resolve(undefined)
-        }, timeoutMs)
+      this.pending.add(cancel)
+      if (timeoutMs !== undefined) handle = setTimeout(() => finish(), timeoutMs)
+      try {
+        cancelListener = this.verifiedDrpcMessageService.createRequestListener(
+          listener,
+          this.agentContext.contextCorrelationId
+        )
+      } catch (error) {
+        finish(undefined, error)
       }
     })
   }
@@ -256,8 +310,12 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
     await this.messageSender.sendMessage(outboundMessageContext)
   }
 
-  private registerMessageHandlers(messageHandlerRegistry: DidCommMessageHandlerRegistry) {
-    messageHandlerRegistry.registerMessageHandler(new VerifiedDrpcRequestHandler(this.verifiedDrpcMessageService))
-    messageHandlerRegistry.registerMessageHandler(new VerifiedDrpcResponseHandler(this.verifiedDrpcMessageService))
+  public shutdown() {
+    this.stopped = true
+    for (const cancel of this.pending) cancel()
+  }
+
+  public start() {
+    this.stopped = false
   }
 }

@@ -323,6 +323,8 @@ Verified DRPC request and responses are exposed through the `/verified-drpc/` RE
 On the server (responder) peer, an inbound request emits a `request-received` event as a notice that client proof verification is in progress. The request body is omitted from this event and from `abandoned` events. It is included only once the client proof has been verified and the record reaches `client-proof-received`, which is the only state that should trigger processing of the request.
 Requests and responses currently accept only individual JSON-RPC objects, not batches.
 
+The response wait defaults to `VERIFIED_DRPC_OPTIONS_REQUEST_TIMEOUT_MS` (5000 ms) when the endpoint's `timeout` query parameter is omitted; an explicit timeout overrides it. The HTTP `timeout` query parameter must be an integer between 1 and 2147483647 milliseconds; module configuration is passed to Node timers without validation.
+
 ## Schema Definition
 
 The repo contains 'schema' folder with a schema body json which can be imported into ts files like so:

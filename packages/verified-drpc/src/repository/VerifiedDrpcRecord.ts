@@ -46,6 +46,7 @@ export class VerifiedDrpcRecord extends BaseRecord<DefaultVerifiedDrpcMessageTag
       this.role = props.role
       this.state = props.state
       this.threadId = props.threadId
+      this.isVerified = props.isVerified ?? false
     }
   }
 

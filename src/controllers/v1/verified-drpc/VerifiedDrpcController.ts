@@ -57,8 +57,11 @@ export class VerifiedDrpcController extends Controller {
     @Path('connectionId') connectionId: UUID,
     @Body() requestOptions: VerifiedDrpcRequestOptions,
     @Query('async') async_ = false,
-    @Query('timeout') timeout = 5000
+    @Query('timeout') timeout?: number
   ) {
+    if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1 || timeout > 2_147_483_647)) {
+      throw new UnprocessableEntityError('timeout must be an integer between 1 and 2147483647 milliseconds')
+    }
     const parsedRequest = verifiedDrpcRequestSchema.safeParse(requestOptions.drpcRequest)
     if (!parsedRequest.success) throw new UnprocessableEntityError('Validation Failed', parsedRequest.error.issues)
 
@@ -95,6 +98,7 @@ export class VerifiedDrpcController extends Controller {
     let response: VerifiedDrpcResponse | undefined
     if (async_) {
       this.setStatus(202)
+      void responsePromise.catch((error: unknown) => req.log.error({ error }, 'Async verified DRPC request failed'))
     } else {
       response = await responsePromise
     }

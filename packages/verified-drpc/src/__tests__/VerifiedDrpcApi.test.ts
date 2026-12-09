@@ -7,7 +7,6 @@ import {
   DidCommConnectionsApi,
   DidCommDidExchangeRole,
   DidCommDidExchangeState,
-  DidCommMessageHandlerRegistry,
   DidCommMessageSender,
 } from '@credo-ts/didcomm'
 
@@ -21,9 +20,12 @@ import { VerifiedDrpcService } from '../services/index.js'
 import { VerifiedDrpcApi } from '../VerifiedDrpcApi.js'
 import { VerifiedDrpcModuleConfig } from '../VerifiedDrpcModuleConfig.js'
 
-const setup = () => {
+const setup = (requestTimeoutMs = 5000) => {
   const agentContext = withMockedAgentContext()
-  const config = new VerifiedDrpcModuleConfig({ proofRequestOptions: { protocolVersion: 'v2', proofFormats: {} } })
+  const config = new VerifiedDrpcModuleConfig({
+    proofRequestOptions: { protocolVersion: 'v2', proofFormats: {} },
+    requestTimeoutMs,
+  })
   const service = sinon.createStubInstance(VerifiedDrpcService)
   const sender = sinon.createStubInstance(DidCommMessageSender)
   const connections = sinon.createStubInstance(DidCommConnectionsApi)
@@ -37,14 +39,7 @@ const setup = () => {
     tags: {},
   })
   connections.getById.resolves(connection)
-  const api = new VerifiedDrpcApi(
-    config,
-    sinon.createStubInstance(DidCommMessageHandlerRegistry),
-    service,
-    sender,
-    connections,
-    agentContext
-  )
+  const api = new VerifiedDrpcApi(config, service, sender, connections, agentContext)
   return { agentContext, service, sender, connection, api }
 }
 
@@ -56,6 +51,7 @@ describe('VerifiedDrpcApi.sendRequest', () => {
       requestMessage: new VerifiedDrpcRequestMessage({ request: { jsonrpc: '2.0', method: 'hello', id: 1 } }),
       record,
     })
+
     service.verifyServer.callsFake(async () => {
       record.state = VerifiedDrpcState.Abandoned
     })
@@ -69,6 +65,63 @@ describe('VerifiedDrpcApi.sendRequest', () => {
     }
 
     sinon.assert.notCalled(sender.sendMessage)
+  })
+
+  it('finds a response received before the caller starts waiting', async () => {
+    const { service, connection, api } = setup()
+    const request = { jsonrpc: '2.0', method: 'hello', id: 1 } as const
+    const message = new VerifiedDrpcRequestMessage({ request })
+    const record = withMockVerifiedDrpcRecord({
+      connectionId: connection.id,
+      threadId: message.id,
+      state: VerifiedDrpcState.RequestSent,
+      request,
+    })
+    service.createRequestMessage.resolves({ requestMessage: message, record })
+    service.createResponseListener.returns(() => {})
+    const response = { jsonrpc: '2.0', result: 'ok', id: 1 } as const
+    service.findByThreadAndConnectionId.resolves(
+      withMockVerifiedDrpcRecord({
+        connectionId: connection.id,
+        threadId: message.id,
+        role: VerifiedDrpcRole.Client,
+        state: VerifiedDrpcState.Completed,
+        response,
+      })
+    )
+    const waitForResponse = await api.sendRequest(connection.id, request)
+    expect(await waitForResponse()).to.deep.equal(response)
+  })
+
+  it('uses the configured default timeout and removes the listener', async () => {
+    const clock = sinon.useFakeTimers()
+    try {
+      const { service, connection, api } = setup(42)
+      const request = { jsonrpc: '2.0', method: 'hello', id: 1 } as const
+      const message = new VerifiedDrpcRequestMessage({ request })
+      const record = withMockVerifiedDrpcRecord({ connectionId: connection.id, state: VerifiedDrpcState.RequestSent })
+      service.createRequestMessage.resolves({ requestMessage: message, record })
+      service.findByThreadAndConnectionId.resolves(null)
+      const unsubscribe = sinon.spy()
+      service.createResponseListener.returns(unsubscribe)
+      const waitForResponse = await api.sendRequest(connection.id, request)
+      const response = waitForResponse()
+      await clock.tickAsync(42)
+      expect(await response).to.equal(undefined)
+      sinon.assert.calledOnce(unsubscribe)
+    } finally {
+      clock.restore()
+    }
+  })
+
+  it('cancels a pending request listener on shutdown', async () => {
+    const { service, api } = setup()
+    const unsubscribe = sinon.spy()
+    service.createRequestListener.returns(unsubscribe)
+    const waiting = api.recvRequest().catch((error: unknown) => error)
+    api.shutdown()
+    expect(await waiting).to.have.property('message', 'Verified DRPC module shut down')
+    sinon.assert.calledOnce(unsubscribe)
   })
 })
 
