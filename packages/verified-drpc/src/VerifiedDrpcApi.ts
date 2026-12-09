@@ -302,6 +302,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
     threadId: string
     response: VerifiedDrpcResponse
   }): Promise<void> {
+    if (this.stopped) throw new CredoError('Verified DRPC module shut down')
     const key = JSON.stringify([options.connectionId, options.threadId])
     if (this.responsesInFlight.has(key)) {
       throw new VerifiedDrpcResponseInProgressError('A response is already being sent for this request')
