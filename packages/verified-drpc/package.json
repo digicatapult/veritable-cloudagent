@@ -1,0 +1,27 @@
+{
+  "name": "@digicatapult/verified-drpc",
+  "version": "0.1.0",
+  "description": "Verified DIDComm RPC module for Credo",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./build/index.d.ts",
+      "import": "./build/index.js"
+    }
+  },
+  "files": [
+    "build",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "swc src -d build --strip-leading-paths --config-file ../../.swcrc && tsc -p tsconfig.build.json --emitDeclarationOnly"
+  },
+  "peerDependencies": {
+    "@credo-ts/core": "^0.7.2",
+    "@credo-ts/didcomm": "^0.7.2"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

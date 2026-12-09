@@ -1,7 +1,7 @@
 import { Agent } from '@credo-ts/core'
 import { injectable, singleton } from 'tsyringe'
 
-import type { VerifiedDrpcRecord, VerifiedDrpcResponse } from '../modules/verified-drpc/index.js'
+import type { VerifiedDrpcRecord, VerifiedDrpcResponse } from '@digicatapult/verified-drpc'
 
 import { DrpcRequestObject, DrpcResponse, DrpcResponseObject } from '@credo-ts/drpc'
 import { RestAgent } from '../agent.js'

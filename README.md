@@ -312,6 +312,8 @@ For the WebSocket clients, the events are sent as JSON stringified objects
 
 The Verified DRPC module is built on a clone of the credo-ts [DRPC package](https://github.com/openwallet-foundation/credo-ts/tree/main/packages/drpc), which supports request-response style messaging according to the [json-rpc spec](https://www.jsonrpc.org/specification).
 
+The protocol is provided by the `@digicatapult/verified-drpc` workspace package. It uses its own DIDComm message types and does not depend on the Credo DRPC module. See the [package README](./packages/verified-drpc/README.md) for configuration and usage. The initial package supports a single agent context; multi-tenant use is not validated.
+
 In addition to RPC messaging, Verified DRPC adds a proof verification step on both the client (requester) and server (responder) peers. This is implemented by executing a proof request before sending an outbound DRPC request and before processing an inbound request. This is represented by the following states:
 
 ![Verified DRPC state flow](./docs/images/Verified_DRPC_State_Flow.png)

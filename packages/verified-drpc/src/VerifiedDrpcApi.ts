@@ -17,11 +17,11 @@ import {
   type DidCommProofProtocol,
 } from '@credo-ts/didcomm'
 
-import { BadGatewayError, NotFoundError } from '../../error.js'
-import { VerifiedDrpcModuleConfig } from './VerifiedDrpcModuleConfig.js'
+import { VerifiedDrpcProofError, VerifiedDrpcRecordNotFoundError } from './errors.js'
 import { VerifiedDrpcRequestHandler, VerifiedDrpcResponseHandler } from './handlers/index.js'
 import { verifiedDrpcResponseSchema, VerifiedDrpcRole, VerifiedDrpcState } from './models/index.js'
 import { VerifiedDrpcService } from './services/index.js'
+import { VerifiedDrpcModuleConfig } from './VerifiedDrpcModuleConfig.js'
 
 @injectable()
 export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
@@ -73,7 +73,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
       proofTimeoutMs
     )
     if (verifiedDrpcMessageRecord.state === VerifiedDrpcState.Abandoned) {
-      throw new BadGatewayError('Server proof verification failed')
+      throw new VerifiedDrpcProofError('Server proof verification failed')
     }
     verifiedDrpcMessageRecord.assertState(VerifiedDrpcState.RequestSent)
     const messageId = verifiedDrpcMessage.id
@@ -233,7 +233,7 @@ export class VerifiedDrpcApi<PPs extends DidCommProofProtocol[]> {
       options.threadId
     )
     if (!verifiedDrpcMessageRecord) {
-      throw new NotFoundError(`no request found for threadId ${options.threadId}`)
+      throw new VerifiedDrpcRecordNotFoundError(`no request found for threadId ${options.threadId}`)
     }
     const { responseMessage, record } = await this.verifiedDrpcMessageService.createResponseMessage(
       this.agentContext,

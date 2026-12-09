@@ -48,6 +48,6 @@ export default [
     },
   },
   {
-    ignores: ['build/', '.tsimp/'],
+    ignores: ['build/', 'packages/verified-drpc/build/', '.tsimp/'],
   },
 ]

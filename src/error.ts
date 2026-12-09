@@ -1,4 +1,10 @@
 import { Logger } from '@credo-ts/core'
+import {
+  VerifiedDrpcInvalidResponseError,
+  VerifiedDrpcProofError,
+  VerifiedDrpcRecordNotFoundError,
+  VerifiedDrpcResponseInProgressError,
+} from '@digicatapult/verified-drpc'
 import { ValidateError } from '@tsoa/runtime'
 import { Request as ExRequest, Response as ExResponse, NextFunction } from 'express'
 import { isHttpError } from 'http-errors'
@@ -34,6 +40,12 @@ export class NotFoundError extends HttpResponse {
 export class BadRequest extends HttpResponse {
   constructor(message = 'bad request', details?: unknown) {
     super({ code: 400, message, details })
+  }
+}
+
+export class ConflictError extends HttpResponse {
+  constructor(message = 'conflict', details?: unknown) {
+    super({ code: 409, message, details })
   }
 }
 
@@ -74,6 +86,22 @@ const toErrorBody = (error: HttpResponse): ErrorBody => ({
 })
 
 const normalizeError = (err: unknown): HttpResponse => {
+  if (err instanceof VerifiedDrpcProofError) {
+    return new BadGatewayError(err.message)
+  }
+
+  if (err instanceof VerifiedDrpcRecordNotFoundError) {
+    return new NotFoundError(err.message)
+  }
+
+  if (err instanceof VerifiedDrpcInvalidResponseError) {
+    return new UnprocessableEntityError(err.message)
+  }
+
+  if (err instanceof VerifiedDrpcResponseInProgressError) {
+    return new ConflictError(err.message)
+  }
+
   if (err instanceof ValidateError) {
     return new UnprocessableEntityError('Validation Failed', err.fields)
   }

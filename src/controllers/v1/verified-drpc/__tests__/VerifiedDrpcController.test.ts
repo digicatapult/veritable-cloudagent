@@ -2,8 +2,8 @@ import { expect } from 'chai'
 import { describe, it } from 'mocha'
 import sinon from 'sinon'
 
+import type { VerifiedDrpcRequest, VerifiedDrpcResponse } from '@digicatapult/verified-drpc'
 import { UnprocessableEntityError } from '../../../../error.js'
-import type { VerifiedDrpcRequest, VerifiedDrpcResponse } from '../../../../modules/verified-drpc/index.js'
 import { VerifiedDrpcController } from '../VerifiedDrpcController.js'
 
 describe('VerifiedDrpcController', () => {

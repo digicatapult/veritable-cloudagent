@@ -1,4 +1,7 @@
+export * from './errors.js'
 export * from './messages/index.js'
+export * from './models/ValidRequest.js'
+export * from './models/ValidResponse.js'
 export * from './models/VerifiedDrpcRole.js'
 export * from './models/VerifiedDrpcState.js'
 export * from './repository/index.js'

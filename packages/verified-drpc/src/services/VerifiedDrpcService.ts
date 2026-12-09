@@ -12,15 +12,7 @@ import {
   type DidCommProofStateChangedEvent,
 } from '@credo-ts/didcomm'
 
-import { BadRequest, NotFoundError } from '../../../error.js'
-import {
-  VerifiedDrpcRequestEventTypes,
-  type VerifiedDrpcRequestStateChangedEvent,
-} from '../VerifiedDrpcRequestEvents.js'
-import {
-  VerifiedDrpcResponseEventTypes,
-  type VerifiedDrpcResponseStateChangedEvent,
-} from '../VerifiedDrpcResponseEvents.js'
+import { VerifiedDrpcDuplicateRequestError, VerifiedDrpcRecordNotFoundError } from '../errors.js'
 import {
   type VerifiedDrpcRequest,
   VerifiedDrpcRequestMessage,
@@ -36,6 +28,14 @@ import {
   VerifiedDrpcState,
 } from '../models/index.js'
 import { VerifiedDrpcRecord, VerifiedDrpcRepository } from '../repository/index.js'
+import {
+  VerifiedDrpcRequestEventTypes,
+  type VerifiedDrpcRequestStateChangedEvent,
+} from '../VerifiedDrpcRequestEvents.js'
+import {
+  VerifiedDrpcResponseEventTypes,
+  type VerifiedDrpcResponseStateChangedEvent,
+} from '../VerifiedDrpcResponseEvents.js'
 
 @injectable()
 export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
@@ -224,7 +224,7 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     )
 
     if (!verifiedDrpcMessageRecord) {
-      throw new NotFoundError('verified DRPC message record not found')
+      throw new VerifiedDrpcRecordNotFoundError('verified DRPC message record not found')
     }
 
     verifiedDrpcMessageRecord.assertRole(VerifiedDrpcRole.Client)
@@ -248,7 +248,7 @@ export class VerifiedDrpcService<PPs extends DidCommProofProtocol[]> {
     )
 
     if (record) {
-      throw new BadRequest('verified DRPC message record already exists')
+      throw new VerifiedDrpcDuplicateRequestError('verified DRPC message record already exists')
     }
 
     const verifiedDrpcMessageRecord = new VerifiedDrpcRecord({

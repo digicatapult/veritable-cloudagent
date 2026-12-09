@@ -3,16 +3,26 @@ import {
   type CreateProofRequestOptions as CredoCreateProofRequestOptions,
   type DidCommProofProtocol,
 } from '@credo-ts/didcomm'
+import { verifiedDrpcRequestSchema, verifiedDrpcResponseSchema } from '@digicatapult/verified-drpc'
 import { Body, Controller, Path, Post, Query, Request, Response, Route, Tags } from '@tsoa/runtime'
 import express from 'express'
 import { injectable } from 'tsyringe'
-import type { VerifiedDrpcRequest, VerifiedDrpcResponse } from '../../../modules/verified-drpc/index.js'
-import { verifiedDrpcRequestSchema, verifiedDrpcResponseSchema } from '../../../modules/verified-drpc/models/index.js'
 
 import { RestAgent } from '../../../agent.js'
 import { BadGatewayError, GatewayTimeout, NotFoundError, UnprocessableEntityError } from '../../../error.js'
 import { transformProofFormats, validatePexV1Presentation } from '../../../utils/proofs.js'
 import type { CreateProofRequestOptions as ApiCreateProofRequestOptions, UUID } from '../../types/index.js'
+
+interface VerifiedDrpcRequest {
+  jsonrpc: '2.0'
+  method: string
+  params?: unknown[] | Record<string, unknown>
+  id: UUID | number | null
+}
+
+type VerifiedDrpcResponse =
+  | { jsonrpc: '2.0'; result: unknown; id: UUID | number | null }
+  | { jsonrpc: '2.0'; error: { code: number; message: string; data?: unknown }; id: UUID | number | null }
 
 interface VerifiedDrpcRequestOptions {
   drpcRequest: VerifiedDrpcRequest

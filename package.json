@@ -3,6 +3,9 @@
   "version": "0.20.77",
   "main": "build/index",
   "type": "module",
+  "workspaces": [
+    "packages/verified-drpc"
+  ],
   "types": "build/index",
   "files": [
     "build"
@@ -31,11 +34,11 @@
     "check": "npm run tsoa:build && node_modules/@typescript/native/bin/tsc --noEmit",
     "clean": "rimraf -rf ./build",
     "build": "npm run clean && npm run tsoa:build && swc ./src -d ./build --strip-leading-paths --copy-files",
-    "tsoa:build": "tsoa spec-and-routes",
+    "tsoa:build": "npm run build --workspace @digicatapult/verified-drpc && tsoa spec-and-routes",
     "tsoa:watch": "node --watch-path=./src ./node_modules/.bin/tsoa spec-and-routes",
-    "dev": "concurrently \"npm run tsoa:watch\" \"SWCRC=true NODE_ENV=dev node --import @swc-node/register/esm-register --enable-source-maps --watch-path=./src --watch-path=./build/routes/swagger.json ./src/index.ts | pino-pretty -c -S\"",
+    "dev": "npm run tsoa:build && concurrently \"npm run tsoa:watch\" \"swc packages/verified-drpc/src -d packages/verified-drpc/build --strip-leading-paths --config-file .swcrc --watch\" \"SWCRC=true NODE_ENV=dev node --import @swc-node/register/esm-register --enable-source-maps --watch-path=./src --watch-path=./packages/verified-drpc/build --watch-path=./build/routes/swagger.json ./src/index.ts | pino-pretty -c -S\"",
     "start": "node build/index.js",
-    "test:unit": "NODE_OPTIONS='--no-experimental-strip-types' NODE_ENV=test mocha --config ./tests/mocharc.json tests/unit/**/*.test.ts **/__tests__/*.test.ts",
+    "test:unit": "npm run build --workspace @digicatapult/verified-drpc && NODE_OPTIONS='--no-experimental-strip-types' NODE_ENV=test mocha --config ./tests/mocharc.json tests/unit/**/*.test.ts **/__tests__/*.test.ts",
     "test:integration": "NODE_OPTIONS='--no-experimental-strip-types' mocha --config ./tests/mocharc.json 'tests/integration/*.test.ts' 'tests/integration/**/*.test.ts'",
     "test-watch": "npm run test -- --watch --watch-files src/,tests/unit/",
     "db:cmd": "node --import @swc-node/register/esm-register ./node_modules/.bin/knex",
@@ -49,6 +52,7 @@
     "@credo-ts/didcomm": "^0.7.2",
     "@credo-ts/drpc": "^0.7.2",
     "@credo-ts/node": "^0.7.2",
+    "@digicatapult/verified-drpc": "^0.1.0",
     "@hyperledger/anoncreds-nodejs": "^0.4.0",
     "@openwallet-foundation/askar-nodejs": "^0.6.1",
     "@tsoa/runtime": "^6.6.0",
