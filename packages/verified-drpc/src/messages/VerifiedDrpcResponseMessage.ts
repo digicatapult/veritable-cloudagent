@@ -1,6 +1,5 @@
 import { DidCommMessage, IsValidMessageType, parseMessageType } from '@credo-ts/didcomm'
 
-import type { UUID } from '../../../controllers/types/index.js'
 import { verifiedDrpcResponseSchema } from '../models/index.js'
 
 export interface VerifiedDrpcResponseError {
@@ -12,19 +11,19 @@ export interface VerifiedDrpcResponseError {
 export interface VerifiedDrpcResultResponse {
   jsonrpc: '2.0'
   result: unknown
-  id: UUID | number | null
+  id: string | number | null
 }
 
 export interface VerifiedDrpcErrorResponse {
   jsonrpc: '2.0'
   error: VerifiedDrpcResponseError
-  id: UUID | number | null
+  id: string | number | null
 }
 
 export type VerifiedDrpcResponse = VerifiedDrpcResultResponse | VerifiedDrpcErrorResponse
 
 export class VerifiedDrpcResponseMessage extends DidCommMessage {
-  public constructor(options: { response: VerifiedDrpcResponse; threadId: UUID }) {
+  public constructor(options: { response: VerifiedDrpcResponse; threadId: string }) {
     super()
     if (options) {
       this.id = this.generateId()

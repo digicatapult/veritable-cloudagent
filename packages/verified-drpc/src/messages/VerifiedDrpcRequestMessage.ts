@@ -1,13 +1,12 @@
 import { DidCommMessage, IsValidMessageType, parseMessageType } from '@credo-ts/didcomm'
 
-import type { UUID } from '../../../controllers/types/index.js'
 import { verifiedDrpcRequestSchema } from '../models/index.js'
 
 export interface VerifiedDrpcRequest {
   jsonrpc: '2.0'
   method: string
   params?: unknown[] | Record<string, unknown>
-  id: UUID | number | null
+  id: string | number | null
 }
 
 export class VerifiedDrpcRequestMessage extends DidCommMessage {

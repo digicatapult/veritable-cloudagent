@@ -4,7 +4,7 @@ import {
   type VerifiedDrpcRequestStateChangedEvent,
   VerifiedDrpcResponseEventTypes,
   type VerifiedDrpcResponseStateChangedEvent,
-} from '../modules/verified-drpc/index.js'
+} from '@digicatapult/verified-drpc'
 
 import type { ServerConfig } from '../utils/ServerConfig.js'
 import { sendWebSocketEvent } from './WebSocketEvents.js'

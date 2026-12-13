@@ -1,6 +1,9 @@
+import type { VerifiedDrpcRecord, VerifiedDrpcRequestStateChangedEvent } from '@digicatapult/verified-drpc'
 import { expect } from 'chai'
-import { describe, it } from 'mocha'
+import { afterEach, describe, it } from 'mocha'
+import { once } from 'node:events'
 import request from 'supertest'
+import WebSocket from 'ws'
 
 import type { UUID } from '../../src/controllers/types/index.js'
 import { ALICE_BASE_URL, BOB_BASE_URL, OOB_INVITATION_PAYLOAD } from './utils/fixtures.js'
@@ -20,6 +23,12 @@ describe('Verified DRPC request', function () {
   this.timeout(180000)
   const alice = request(ALICE_BASE_URL)
   const bob = request(BOB_BASE_URL)
+  let socket: WebSocket | undefined
+
+  afterEach(() => {
+    socket?.terminate()
+    socket = undefined
+  })
 
   const createConnection = async () => {
     const invitation = await alice.post('/v1/oob/create-invitation').send(OOB_INVITATION_PAYLOAD).expect(200)
@@ -119,6 +128,16 @@ describe('Verified DRPC request', function () {
       await waitForProofState(verifier, verifierProof.id, 'done', { maxAttempts: 50, intervalMs: 100 })
     }
     const drpcRequest = { jsonrpc: '2.0', method: 'hello', id: 1 }
+    const verifiedRequests: VerifiedDrpcRecord[] = []
+    socket = new WebSocket(BOB_BASE_URL.replace(/^http/, 'ws'))
+    socket.on('message', (data) => {
+      const event: Partial<VerifiedDrpcRequestStateChangedEvent> = JSON.parse(data.toString())
+      const record = event.payload?.verifiedDrpcMessageRecord
+      if (record?.connectionId === bobConnectionId && record.state === 'client-proof-received') {
+        verifiedRequests.push(record)
+      }
+    })
+    await once(socket, 'open')
     let responseReceived = false
     const responsePromise = alice
       .post(`/v1/verified-drpc/request/${aliceConnectionId}`)
@@ -138,17 +157,33 @@ describe('Verified DRPC request', function () {
       )
     ).to.have.length(0)
     expect(responseReceived).to.equal(false)
+    expect(verifiedRequests).to.have.length(0)
 
     await completeProof(alice, bob, serverProof)
     const clientProof = await waitForProofRequest(alice, aliceConnectionId)
     expect(responseReceived).to.equal(false)
+    expect(verifiedRequests).to.have.length(0)
     await completeProof(bob, alice, clientProof)
+
+    for (let attempt = 0; attempt < 50 && verifiedRequests.length === 0; attempt++) {
+      await sleep(100)
+    }
+    expect(verifiedRequests).to.have.length(1)
+    const incoming = verifiedRequests[0]
+    expect(incoming.request).to.deep.equal(drpcRequest)
+    await sleep(200)
+    expect(responseReceived).to.equal(false)
+    await bob
+      .post(`/v1/verified-drpc/response/${bobConnectionId}`)
+      .query({ threadId: incoming.threadId })
+      .send({ jsonrpc: '2.0', result: { a: 123, b: 456 }, id: drpcRequest.id })
+      .expect(204)
 
     const response = await responsePromise
     expect(response.status).to.equal(200, JSON.stringify(response.body))
     expect(response.body).to.include({ jsonrpc: '2.0' })
     expect(response.body.result).to.deep.equal({ a: 123, b: 456 })
-    expect(response.body.id).to.be.a('string')
+    expect(response.body.id).to.equal(drpcRequest.id)
   })
 
   it('does not send a request when the server proof times out', async function () {

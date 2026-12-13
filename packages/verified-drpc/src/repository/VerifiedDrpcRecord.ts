@@ -1,35 +1,34 @@
 import { type RecordTags, type TagsBase, BaseRecord, CredoError, utils } from '@credo-ts/core'
-import type { UUID } from '../../../controllers/types/index.js'
 import type { VerifiedDrpcRequest, VerifiedDrpcResponse } from '../messages/index.js'
 import type { VerifiedDrpcRole, VerifiedDrpcState } from '../models/index.js'
 
 export type CustomVerifiedDrpcMessageTags = TagsBase
 export type DefaultVerifiedDrpcMessageTags = {
-  connectionId: UUID
-  threadId: UUID
+  connectionId: string
+  threadId: string
 }
 
 export type VerifiedDrpcMessageTags = RecordTags<VerifiedDrpcRecord>
 
 export interface VerifiedDrpcStorageProps {
-  id?: UUID
-  connectionId: UUID
+  id?: string
+  connectionId: string
   role: VerifiedDrpcRole
   tags?: CustomVerifiedDrpcMessageTags
   request?: VerifiedDrpcRequest
   response?: VerifiedDrpcResponse
   state: VerifiedDrpcState
-  threadId: UUID
+  threadId: string
   isVerified?: boolean
 }
 
 export class VerifiedDrpcRecord extends BaseRecord<DefaultVerifiedDrpcMessageTags, CustomVerifiedDrpcMessageTags> {
   public request?: VerifiedDrpcRequest
   public response?: VerifiedDrpcResponse
-  public connectionId!: UUID
+  public connectionId!: string
   public role!: VerifiedDrpcRole
   public state!: VerifiedDrpcState
-  public threadId!: UUID
+  public threadId!: string
   public isVerified: boolean = false
 
   public static readonly type = 'VerifiedDrpcRecord'
@@ -47,6 +46,7 @@ export class VerifiedDrpcRecord extends BaseRecord<DefaultVerifiedDrpcMessageTag
       this.role = props.role
       this.state = props.state
       this.threadId = props.threadId
+      this.isVerified = props.isVerified ?? false
     }
   }
 

@@ -1,17 +1,11 @@
 import { Agent } from '@credo-ts/core'
 import { injectable, singleton } from 'tsyringe'
 
-import type { VerifiedDrpcRecord, VerifiedDrpcResponse } from '../modules/verified-drpc/index.js'
-
 import { DrpcRequestObject, DrpcResponse, DrpcResponseObject } from '@credo-ts/drpc'
 import { RestAgent } from '../agent.js'
 import type { UUID } from '../controllers/types/index.js'
 import { NotFoundError } from '../error.js'
 import PinoLogger from '../utils/logger.js'
-
-export const verifiedDrpcRequestHandler = async (request: VerifiedDrpcRecord): Promise<VerifiedDrpcResponse> => {
-  return { jsonrpc: '2.0', result: { a: 123, b: 456 }, id: request.id }
-}
 
 type ReceivedRequest = {
   request: DrpcRequestObject

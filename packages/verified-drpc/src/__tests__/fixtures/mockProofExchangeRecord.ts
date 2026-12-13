@@ -5,7 +5,7 @@ export const withMockProofExchangeRecord = (props: Partial<DidCommProofExchangeR
     id: props.id,
     createdAt: props.createdAt,
     protocolVersion: props.protocolVersion ?? '2.0',
-    isVerified: props.isVerified,
+    isVerified: props.isVerified ?? (props.state === DidCommProofState.Done ? true : undefined),
     state: props.state ?? DidCommProofState.ProposalSent,
     role: props.role ?? DidCommProofRole.Prover,
     connectionId: props.connectionId,

@@ -10,9 +10,11 @@ ENV NODE_ENV=${NODE_ENV}
 WORKDIR /app
 
 COPY package*.json ./
+COPY packages/verified-drpc/package.json ./packages/verified-drpc/package.json
 RUN npm ci
 
 COPY tsoa.json tsconfig.json .swcrc ./
+COPY packages/verified-drpc ./packages/verified-drpc
 COPY src ./src
 RUN npm run build
 
@@ -27,6 +29,7 @@ ENV NODE_ENV=${NODE_ENV}
 WORKDIR /app
 
 COPY package*.json ./
+COPY packages/verified-drpc/package.json ./packages/verified-drpc/package.json
 RUN npm ci --omit=dev
 
 # Test stage
@@ -57,6 +60,8 @@ WORKDIR /www
 COPY knexfile.js ./
 COPY --from=build /app/package*.json ./
 COPY --from=build /app/build ./build
+COPY --from=build /app/packages/verified-drpc/package.json ./packages/verified-drpc/package.json
+COPY --from=build /app/packages/verified-drpc/build ./packages/verified-drpc/build
 COPY --from=modules /app/node_modules ./node_modules
 
 EXPOSE 3000 5002 5003
